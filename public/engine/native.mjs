@@ -67,7 +67,7 @@ function calibrate(session,logs,effortScale){
  return state
 }
 function results(session,logs,effortScale){
- const events=[]
+ const events=[],issues=[]
  for(const [i,slot] of session.section.exercises.entries()){
   const log=logs[slot.id]
   if(!log||log.skipped||log.exerciseId&&log.exerciseId!==loadKey(slot))continue
@@ -75,27 +75,32 @@ function results(session,logs,effortScale){
    if(!actual.completedAt)continue
    const p=slot.prescriptions[j]??slot.prescriptions.at(-1)
    const reps=number(actual.reps),weight=number(actual.weightKg)??(session.definition.loads[loadKey(slot)].bodyweight?0:null),duration=number(String(actual.duration??'').match(/\d+(?:\.\d+)?/)?.[0])
-   if(p.durationSeconds==null&&(!finite(reps)||reps<0))throw new Error('Enter actual reps before completing a prescribed set.')
-   if(!p.unloaded&&p.durationSeconds==null&&(!finite(weight)||!session.definition.loads[loadKey(slot)].bodyweight&&weight<0))throw new Error('Enter actual weight before completing a loaded set.')
-   if(p.durationSeconds!=null&&(!finite(duration)||duration<0))throw new Error('Enter the actual duration of the timed set.')
    let effort=number(String(actual.effort??'').match(/\d+(?:\.\d+)?/)?.[0])
    if(effortScale==='rir'&&effort!=null)effort=10-effort
-   if(p.effort!=null&&(!finite(effort)||effort<0||effort>10))throw new Error('This program requires actual RPE for the completed set.')
+   const missing=[]
+   if(p.durationSeconds==null&&(!finite(reps)||reps<0))missing.push('reps')
+   if(!p.unloaded&&p.durationSeconds==null&&(!finite(weight)||!session.definition.loads[loadKey(slot)].bodyweight&&weight<0))missing.push('weightKg')
+   if(p.durationSeconds!=null&&(!finite(duration)||duration<0))missing.push('duration')
+   if(p.effort!=null&&(!finite(effort)||effort<0||effort>10))missing.push('effort')
+   // Incomplete sets are reported together instead of failing on the first one.
+   if(missing.length){for(const field of missing)issues.push({i,slotId:slot.id,exerciseName:slot.exerciseName,setIndex:j,field});continue}
    events.push({i,j,at:actual.completedAt,reps,weight,effort})
   }
  }
- return events.sort((a,b)=>a.at.localeCompare(b.at)||a.i-b.i||a.j-b.j)
+ return {events:events.sort((a,b)=>a.at.localeCompare(b.at)||a.i-b.i||a.j-b.j),issues:advanced.orderIssues(issues)}
 }
 export function update({session,logs,effortScale}){
  if(session.definition.rulePrograms)return advanced.update({session,logs,effortScale},calibrate(session,logs,effortScale))
  const state=calibrate(session,logs,effortScale)
  const prepared=prepare({definition:session.definition,state,sectionId:session.section.id})
- return {...prepared,initialSection:copy(session.initialSection??session.section),before:copy(session.before),answers:session.answers,events:results(prepared,logs,effortScale).map(({i,j,at})=>({i,j,at}))}
+ const {events,issues}=results(prepared,logs,effortScale)
+ return {...prepared,initialSection:copy(session.initialSection??session.section),before:copy(session.before),answers:session.answers,events:events.map(({i,j,at})=>({i,j,at})),issues}
 }
 export function finish({session,logs,effortScale}){
  if(session.definition.rulePrograms)return advanced.finish({session,logs,effortScale},calibrate(session,logs,effortScale))
  const state=calibrate(session,logs,effortScale),prepared=prepare({definition:session.definition,state,sectionId:session.section.id})
- const events=results(prepared,logs,effortScale),explanations=[]
+ const {events,issues}=results(prepared,logs,effortScale),explanations=[]
+ if(issues.length)throw advanced.incompleteError(issues)
  for(const [i,slot] of prepared.section.exercises.entries()){
   const log=logs[slot.id]
   if(log?.exerciseId&&log.exerciseId!==loadKey(slot)){explanations.push(`${slot.exerciseName}: kept future targets unchanged because this exercise was substituted.`);continue}

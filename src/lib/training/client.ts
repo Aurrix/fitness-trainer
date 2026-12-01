@@ -18,7 +18,7 @@ export function trainingEngine<T>(operation: 'adapt'|'compile'|'inspect'|'initia
     worker.onmessage = ({data}) => {
       const request=pending.get(data.id);if(!request)return
       clearTimeout(request.timer);pending.delete(data.id)
-      if(data.error)request.reject(new Error(data.error));else request.resolve(data.result)
+      if(data.error)request.reject(Object.assign(new Error(data.error),{issues:data.issues}));else request.resolve(data.result)
     }
     worker.onerror = () => { worker?.terminate();worker=undefined; for(const request of pending.values()){clearTimeout(request.timer);request.reject(new Error('The training engine could not run. Your saved workout is unchanged.'))}pending.clear() }
   }

@@ -129,8 +129,17 @@ function sessionFrom(definition,state,template,entries,before=state){
  return {version:1,definition:clone(definition),before:clone(before),initialSection:clone(section),section,record,prompts,answers:{},events:[],explanations:[],baselines:clone(state.settings.baselines??{})}
 }
 export function prepare({definition,state,sectionId}){const working=clone(state),{template,entries}=snapshot(definition,working,sectionId);return sessionFrom(definition,working,template,entries,state)}
+const issueLabels={reps:'reps',weightKg:'weight',effort:'RPE',duration:'duration'}
+/** Completed sets missing a required value block finishing; the UI lists every one so they can be filled in. */
+export function incompleteError(issues){
+ const named=issues.slice(0,3).map(issue=>`${issue.exerciseName} set ${issue.setIndex+1} (${issueLabels[issue.field]})`).join('; ')
+ const error=new Error(`Completed sets are missing required values: ${named}${issues.length>3?` and ${issues.length-3} more`:''}.`)
+ error.issues=issues
+ return error
+}
+export const orderIssues=issues=>issues.sort((a,b)=>a.i-b.i||a.setIndex-b.setIndex).map(({i,...issue})=>issue)
 function replay(session,logs,effortScale,state){
- const definition=session.definition,{template,entries}=snapshot(definition,state,session.section.id),events=[]
+ const definition=session.definition,{template,entries}=snapshot(definition,state,session.section.id),events=[],issues=[],evaluated=[]
  for(const [i,entry] of entries.entries()){
   const log=logs[entry.slot.id]
   if(!log||log.skipped||log.exerciseId&&log.exerciseId!==entry.slot.exerciseId){entry.suppressed=true;continue}
@@ -141,21 +150,27 @@ function replay(session,logs,effortScale,state){
   const entry=entries[event.i],a=event.actual
   if(event.j>=200)throw new Error('Too many sets in a workout.')
   while(entry.sets.length<=event.j)entry.sets.push(clone(entry.sets.at(-1)))
-  const set=entry.sets[event.j],reps=numeric(a.reps),weight=numeric(a.weightKg)??(set.weightKg===0?0:null)
+  // A blank load on a bodyweight exercise means no added weight, as in programs without rules.
+  const set=entry.sets[event.j],reps=numeric(a.reps),weight=numeric(a.weightKg)??(set.weightKg===0||definition.loads[entry.slot.exerciseId]?.bodyweight?0:null)
   const effortValue=String(a.effort??'').match(/\d+(?:\.\d+)?/)?.[0],effort=effortValue==null?null:effortScale==='rir'?10-Number(effortValue):Number(effortValue)
   const durationValue=String(a.duration??'').match(/\d+(?:\.\d+)?/)?.[0],seconds=durationValue==null?null:Number(durationValue)*(/sec/i.test(a.duration)?1:60)
-  if(set.durationSeconds==null&&(!Number.isFinite(reps)||reps<0))throw new Error('Enter actual reps before completing a prescribed set.')
-  if(!set.unloaded&&set.durationSeconds==null&&!Number.isFinite(weight))throw new Error('Enter actual weight before completing a loaded set.')
-  if((set.effort!=null||set.logEffort)&&(!Number.isFinite(effort)||effort<0||effort>10))throw new Error('This program requires actual RPE for the completed set.')
-  if(set.durationSeconds!=null&&(!Number.isFinite(seconds)||seconds<0))throw new Error('Enter the actual duration of the timed set.')
+  const missing=[]
+  if(set.durationSeconds==null&&(!Number.isFinite(reps)||reps<0))missing.push('reps')
+  if(!set.unloaded&&set.durationSeconds==null&&!Number.isFinite(weight))missing.push('weightKg')
+  if((set.effort!=null||set.logEffort)&&(!Number.isFinite(effort)||effort<0||effort>10))missing.push('effort')
+  if(set.durationSeconds!=null&&(!Number.isFinite(seconds)||seconds<0))missing.push('duration')
+  // An incomplete set is reported and left out, so the rest of the session keeps adapting.
+  if(missing.length){for(const field of missing)issues.push({i:event.i,slotId:entry.slot.id,exerciseName:entry.slot.exerciseName,setIndex:event.j,field});continue}
   entry.actual[event.j]={reps:reps??0,weight:weight??0,effort:effort??0,seconds:seconds??0}
+  evaluated.push(event)
   run(definition,state,entry,'update',event.j+1)
  }
- return {template,entries,events:events.map(({i,j,at})=>({i,j,at}))}
+ return {template,entries,events:evaluated.map(({i,j,at})=>({i,j,at})),issues:orderIssues(issues)}
 }
-export function update({session,logs,effortScale},state){const result=replay(session,logs,effortScale,state);return {...sessionFrom(session.definition,state,result.template,result.entries,session.before),initialSection:clone(session.initialSection??session.section),answers:session.answers,events:result.events}}
+export function update({session,logs,effortScale},state){const result=replay(session,logs,effortScale,state);return {...sessionFrom(session.definition,state,result.template,result.entries,session.before),initialSection:clone(session.initialSection??session.section),answers:session.answers,events:result.events,issues:result.issues}}
 export function finish({session,logs,effortScale},state){
- const {template,entries,events}=replay(session,logs,effortScale,state),explanations=[]
+ const {template,entries,events,issues}=replay(session,logs,effortScale,state),explanations=[]
+ if(issues.length)throw incompleteError(issues)
  for(const entry of entries){
   if(entry.suppressed||!entry.actual.some(Boolean))continue
   const f=family(state,entry.slot)

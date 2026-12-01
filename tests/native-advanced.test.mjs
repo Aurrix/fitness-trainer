@@ -71,3 +71,27 @@ test('automatic advanced setup hides unknown loads until completed work provides
  const d=definition('phat'),state=N.initialize({definition:d})
  for(const section of d.sections){const session=prepare(d,state,section);assert.ok(session.section.exercises.every(ex=>ex.prescriptions.every(p=>p.weightKg==null)))}
 })
+
+test('rule programs accept bodyweight sets logged with reps only',()=>{
+ const d=definition('recommended-routine'),s=prepare(d,N.initialize({definition:d})),ls=logs(s)
+ const bodyweight=s.section.exercises.filter(ex=>d.loads[ex.exerciseId].bodyweight&&ex.prescriptions.every(p=>p.durationSeconds==null))
+ assert.ok(bodyweight.length)
+ for(const ex of bodyweight)ls[ex.id].setLogs.forEach(set=>{set.weightKg=''})
+ assert.deepEqual(N.update({session:s,logs:ls,effortScale:'rpe'}).issues,[])
+ assert.ok(N.finish({session:s,logs:ls,effortScale:'rpe'}).state)
+})
+test('incomplete completed sets are all reported, keep the session adapting, and block finishing until filled in',()=>{
+ for(const id of ['barbell-medicine-the-bridge','ppl-3-day-beginner']){
+  const d=definition(id),s=prepare(d,seed(d)),ls=logs(s)
+  const required=s.section.exercises.flatMap(ex=>ex.prescriptions.map((p,j)=>({ex,j,p})).filter(({p})=>p.effort!=null||p.logEffort))
+  assert.ok(required.length>1,id)
+  for(const {ex,j} of required)ls[ex.id].setLogs[j].effort=''
+  const updated=N.update({session:s,logs:ls,effortScale:'rpe'})
+  assert.deepEqual(updated.issues.map(issue=>[issue.slotId,issue.setIndex,issue.field]),required.map(({ex,j})=>[ex.id,j,'effort']),id)
+  assert.ok(updated.issues.every(issue=>issue.exerciseName),id)
+  assert.throws(()=>N.finish({session:s,logs:ls,effortScale:'rpe'}),error=>error.issues.length===required.length&&/missing required values/.test(error.message),id)
+  for(const {ex,j} of required)ls[ex.id].setLogs[j].effort='8'
+  assert.deepEqual(N.update({session:s,logs:ls,effortScale:'rpe'}).issues,[],id)
+  assert.ok(N.finish({session:s,logs:ls,effortScale:'rpe'}).state,id)
+ }
+})

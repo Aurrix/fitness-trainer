@@ -1,6 +1,6 @@
 import { trainingEngine } from './lib/training/client'
 import { useTrainingStore, TRAINING_STORAGE_KEY } from './lib/training/store'
-import type { EngineDefinition, EngineSession, EngineState, EngineFinish } from './lib/training/types'
+import type { EngineDefinition, EngineIssue, EngineSession, EngineState, EngineFinish } from './lib/training/types'
 import { commitPersistedUpdates, writePersistedState } from './services/app-db'
 import {
   startTransition,
@@ -37,7 +37,7 @@ import {
 import Banner from './components/Banner'
 import BottomNav from './components/BottomNav'
 import ExerciseDetailSheet from './components/ExerciseDetailSheet'
-import FinishWorkoutDialog from './components/FinishWorkoutDialog'
+import FinishWorkoutDialog, { type FinishWorkoutMissingInput } from './components/FinishWorkoutDialog'
 import ProgramDetailSheet from './components/ProgramDetailSheet'
 import ReleaseNotesDialog from './components/ReleaseNotesDialog'
 import StartWorkoutDialog from './components/StartWorkoutDialog'
@@ -786,14 +786,16 @@ function App() {
   const [trainingBusy, setTrainingBusy] = useState(false)
   const [trainingError, setTrainingError] = useState('')
   const trainingFinishLock = useRef(false)
+  // Completed sets still missing a value the program needs; kept stable while the finish dialog is open.
+  const [finishIssues, setFinishIssues] = useState<EngineIssue[]>([])
   useEffect(() => { void useTrainingStore.getState().hydrate().catch(() => showBanner('error','Could not restore automatic program state.')) }, [])
   useEffect(() => {
     if (!activeWorkout?.engine) return
     const id=activeWorkout.sessionId, revision=activeWorkout.updatedAt
     let cancelled=false
     void trainingEngine<EngineSession>('update',{session:activeWorkout.engine,logs:activeWorkout.exerciseLogs,effortScale:activeWorkout.exertionScale}).then(engine => {
-      if(!cancelled)setActiveWorkout(current => current?.sessionId===id && current.updatedAt===revision ? {...current,engine} : current)
-    }).catch(() => { /* Completion validation reports actionable errors when finishing. */ })
+      if(!cancelled)setActiveWorkout(current => current?.sessionId===id && current.updatedAt===revision ? {...current,engine:{...engine,answers:current.engine?.answers??engine.answers}} : current)
+    }).catch(() => { /* Finishing reports engine errors; incomplete sets arrive as engine.issues. */ })
     return () => {cancelled=true}
   // Only actual log revisions trigger reevaluation, not the resulting target snapshot.
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2947,7 +2949,7 @@ function App() {
       workoutButtonHoldTimeoutRef.current = null
       shouldIgnoreWorkoutButtonClickRef.current = true
       if (activeWorkout) {
-        setIsFinishWorkoutDialogOpen(true)
+        openFinishWorkoutDialog()
         return
       }
 
@@ -2964,7 +2966,7 @@ function App() {
     }
 
     if (activeWorkout && activeTab === 'workout') {
-      setIsFinishWorkoutDialogOpen(true)
+      openFinishWorkoutDialog()
       return
     }
 
@@ -2976,6 +2978,12 @@ function App() {
     openWorkoutScreen()
   }
 
+  function openFinishWorkoutDialog() {
+    setTrainingError('')
+    setFinishIssues(activeWorkout?.engine?.issues ?? [])
+    setIsFinishWorkoutDialogOpen(true)
+  }
+
   async function finishWorkout() {
     if(trainingFinishLock.current||!activeWorkout)return
     trainingFinishLock.current=true
@@ -2983,6 +2991,7 @@ function App() {
     const snapshot=useAppStore.getState(),engineSnapshot=useTrainingStore.getState().runs
     const editingInactiveRun=Boolean(activeWorkout.engine && workoutLogs.some(log=>log.id===activeWorkout.sessionId) && engineSnapshot[activeWorkout.programId]?.state.runId!==activeWorkout.engine.before.runId)
     try{
+      if(!activeProgramSession)throw new Error('This day is no longer part of its program, so it cannot be saved. Start the day again from the program.')
       let result:EngineFinish|undefined
       let engine=activeWorkout.engine
       if(engine){
@@ -3010,9 +3019,12 @@ function App() {
     }catch(error){
       useAppStore.setState(snapshot)
       useTrainingStore.setState({runs:engineSnapshot})
+      const message=error instanceof Error?error.message:String(error)
+      const issues=(error as {issues?:EngineIssue[]}|null)?.issues??[]
+      setFinishIssues(issues)
       setIsFinishWorkoutDialogOpen(true)
-      setTrainingError(error instanceof Error?error.message:String(error))
-      showBanner('error',error instanceof Error?error.message:String(error))
+      setTrainingError(issues.length?'This day is not saved yet: some completed sets are missing values.':message)
+      showBanner('error',message)
     }finally{trainingFinishLock.current=false;setTrainingBusy(false)}
   }
 
@@ -3161,6 +3173,38 @@ function App() {
     showBanner('success', finishMessage)
     startTransition(() => navigate(getPrimaryRoutePath('workout')))
   }
+
+  const finishIssueFieldLabels: Record<EngineIssue['field'], string> = {
+    reps: 'Reps',
+    weightKg: 'Weight (kg)',
+    effort: activeWorkout?.exertionScale === 'rir' ? 'Reps in reserve (0–10)' : 'RPE (1–10)',
+    duration: 'Duration (seconds)',
+  }
+  const finishMissingInputs: FinishWorkoutMissingInput[] = finishIssues.map((issue) => {
+    const stored = activeWorkout?.exerciseLogs?.[issue.slotId]?.setLogs?.[issue.setIndex]?.[issue.field] ?? ''
+    // Timed sets are stored in minutes and entered in seconds, as in the workout table.
+    const isDuration = issue.field === 'duration'
+
+    return {
+      key: `${issue.slotId}:${issue.setIndex}:${issue.field}`,
+      setLabel: `${issue.exerciseName} · set ${issue.setIndex + 1}`,
+      fieldLabel: finishIssueFieldLabels[issue.field],
+      inputMode: issue.field === 'reps' || isDuration ? 'numeric' : 'decimal',
+      value: isDuration && stored ? String(Math.round(Number(stored) * 60_000) / 1000) : stored,
+      onChange: (value) => {
+        if (isDuration && value && !Number.isFinite(Number(value))) {
+          return
+        }
+
+        updateWorkoutExerciseSetLog(
+          issue.slotId,
+          issue.setIndex,
+          issue.field,
+          isDuration && value ? String(Number(value) / 60) : value,
+        )
+      },
+    }
+  })
 
   async function resetStoredData() {
     if (!window.confirm('Reset saved programs, workout history, and local state?')) {
@@ -3561,6 +3605,7 @@ function App() {
           programName={activeWorkout.programName}
           busy={trainingBusy}
           error={trainingError}
+          missingInputs={finishMissingInputs}
         >
           {activeWorkout.engine?.prompts?.map(prompt=><label className="field" key={prompt.id}><span>{prompt.label}</span><input type="number" step="any" value={activeWorkout.engine?.answers?.[prompt.id]??''} onChange={event=>{const value=event.target.value;setActiveWorkout(current=>current?.engine?{...current,engine:{...current.engine,answers:{...current.engine.answers,[prompt.id]:value===''?NaN:Number(value)}}}:current)}}/></label>)}
         </FinishWorkoutDialog>

@@ -17,7 +17,10 @@ export type EngineDefinition = {
   compatibility?: {id:string;features:string[]}
 }
 export type EngineState = { version?:2; runId?:string; program: unknown; settings: unknown }
+/** A completed set that still lacks a value the program needs before the day can be finished. */
+export type EngineIssue = {slotId:string;exerciseName:string;setIndex:number;field:'reps'|'weightKg'|'effort'|'duration'}
 export type EngineSession = {
+  issues?:EngineIssue[]
   initialSection?:ProgramSection
   baselines?:Record<string,ExerciseBaseline>
   prompts?: Array<{id:string;label:string}>; answers?:Record<string,number>

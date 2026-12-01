@@ -246,7 +246,9 @@ Advanced rules are validated structured operations, not executable JavaScript.
 Their evaluator has operation, nesting, and set-count bounds. All native program
 definitions, including advanced rules, are editable as validated JSON. Required
 RPE is identified in set details; incomplete required inputs block finishing
-without changing saved progress.
+without changing saved progress, and the finish dialog lists each missing value so
+it can be entered there. A blank load on a bodyweight exercise counts as no added
+weight.
 
 Saved version 1 sessions and older interpreter states are imported into native
 state on use. Run IDs, load settings, counters, and variation selections are
